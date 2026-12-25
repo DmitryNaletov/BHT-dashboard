@@ -6,7 +6,7 @@ import math
 import plotly.graph_objects as go
 
 from ..analytics import format_period, fmt_brand_value
-from ..config import FONT_FAMILY, GRAY
+from ..config import FONT_FAMILY, GRAY, get_font_size
 
 def _get_comment_vars(df, cfg):
     """Return only string (text) variables from comment_vars."""
@@ -285,18 +285,76 @@ def render_wordcloud_block(df, cfg, var_labels=None, val_labels=None,
                 row_num = _html.escape(str(r["\u0421\u0442\u0440\u043e\u043a\u0430"]))
                 row_text = _html.escape(str(r["\u0422\u0435\u043a\u0441\u0442 \u043e\u0442\u0432\u0435\u0442\u0430"]))
                 rows_html += f'<tr><td class="col-num">{row_num}</td><td class="col-text">{row_text}</td></tr>\n'
-            table_html = f"""<style>
-.wc-table {{ width: 100%; border-collapse: collapse; font-family: Inter, -apple-system, sans-serif; font-size: 14px; }}
-.wc-table th {{ position: sticky; top: 0; background: #f0f2f6; padding: 8px 12px; text-align: left; font-weight: 600; border-bottom: 2px solid #e0e0e0; }}
-.wc-table td {{ padding: 8px 12px; border-bottom: 1px solid #eaeaea; vertical-align: top; }}
-.wc-table tbody tr:nth-child(even) {{ background: #fafafa; }}
-.wc-table tbody tr:hover {{ background: #f5f5f5; }}
-.wc-table .col-num {{ width: 60px; min-width: 60px; max-width: 60px; text-align: center; white-space: nowrap; }}
-.wc-table .col-text {{ width: auto; }}
-.wc-table-wrap {{ max-height: 400px; overflow-y: auto; border: 1px solid #e0e0e0; border-radius: 4px; }}
-</style>
-<div class="wc-table-wrap"><table class="wc-table"><thead><tr><th>\u0421\u0442\u0440\u043e\u043a\u0430</th><th>\u0422\u0435\u043a\u0441\u0442 \u043e\u0442\u0432\u0435\u0442\u0430</th></tr></thead><tbody>{rows_html}</tbody></table></div>"""
-            st.markdown(table_html, unsafe_allow_html=True)
+            table_font = get_font_size("metric", is_mobile)
+
+            table_html = f"""
+            <style>
+            .wc-table-wrap {{
+                max-height: 400px;
+                overflow-y: auto;
+                border: 1px solid var(--border-color, rgba(128, 128, 128, 0.3));
+                border-radius: 4px;
+            }}
+
+            .wc-table {{
+                width: 100%;
+                border-collapse: collapse;
+                font-family: {FONT_FAMILY};
+                font-size: {table_font}px;
+                color: inherit;
+                background: var(--background-color, transparent);
+            }}
+
+            .wc-table th,
+            .wc-table td {{
+                padding: 8px 12px;
+                border-bottom: 1px solid var(--border-color, rgba(128, 128, 128, 0.3));
+                color: inherit;
+            }}
+
+            .wc-table th {{
+                position: sticky;
+                top: 0;
+                background: var(--secondary-background-color, transparent);
+                text-align: left;
+                font-weight: 600;
+            }}
+
+            .wc-table td {{
+                background: var(--background-color, transparent);
+                vertical-align: top;
+            }}
+
+            .wc-table tbody tr:hover td {{
+                background: var(--secondary-background-color, transparent);
+            }}
+
+            .wc-table .col-num {{
+                width: 60px;
+                min-width: 60px;
+                max-width: 60px;
+                text-align: center;
+                white-space: nowrap;
+            }}
+
+            .wc-table .col-text {{
+                width: auto;
+            }}
+            </style>
+
+            <div class="wc-table-wrap">
+                <table class="wc-table">
+                    <thead>
+                        <tr>
+                            <th>Строка</th>
+                            <th>Текст ответа</th>
+                        </tr>
+                    </thead>
+                    <tbody>{rows_html}</tbody>
+                </table>
+            </div>
+            """
+            st.html(table_html)
         else:
             st.info("\u041d\u0435\u0442 \u0446\u0438\u0442\u0430\u0442, \u0441\u043e\u0434\u0435\u0440\u0436\u0430\u0449\u0438\u0445 \u0432\u044b\u0431\u0440\u0430\u043d\u043d\u043e\u0435 \u0441\u043b\u043e\u0432\u043e.")
 
