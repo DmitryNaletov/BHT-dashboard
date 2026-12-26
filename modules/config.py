@@ -23,6 +23,8 @@ _DEFAULT_SETTINGS = {
         "text_dark_theme": "#FFFFFF",
         "significance_positive": "#008000",
         "significance_negative": "#FF0000",
+        "table_label_light": "#646464",
+        "table_label_dark": "#B4B4B4",
     },
 }
 
