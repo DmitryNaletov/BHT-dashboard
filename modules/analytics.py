@@ -14,6 +14,30 @@ def weighted_std(series, weights):
     var = np.average((series - m) ** 2, weights=weights)
     return np.sqrt(var)
 
+def numeric_values_and_weights(
+    df,
+    value_col,
+    weight_col,
+):
+    """Возвращает очищенные массивы значений и положительных весов."""
+    values = pd.to_numeric(
+        df[value_col],
+        errors="coerce",
+    ).to_numpy(dtype=float)
+
+    weights = pd.to_numeric(
+        df[weight_col],
+        errors="coerce",
+    ).fillna(1).to_numpy(dtype=float)
+
+    valid = (
+        np.isfinite(values)
+        & np.isfinite(weights)
+        & (weights > 0)
+    )
+
+    return values[valid], weights[valid]
+
 def weighted_group_stats(values, weights):
     """Возвращает взвешенное среднее, стандартное отклонение и размер базы.
 
@@ -44,15 +68,11 @@ def weighted_group_stats_from_df(df, value_col, weight_col):
 
     Возвращает None, если после очистки осталось меньше двух наблюдений.
     """
-    values = pd.to_numeric(
-        df[value_col],
-        errors="coerce",
-    ).to_numpy(dtype=float)
-
-    weights = pd.to_numeric(
-        df[weight_col],
-        errors="coerce",
-    ).fillna(1).to_numpy(dtype=float)
+    values, weights = numeric_values_and_weights(
+        df,
+        value_col,
+        weight_col,
+    )
 
     mean, std, n = weighted_group_stats(values, weights)
 
@@ -60,6 +80,57 @@ def weighted_group_stats_from_df(df, value_col, weight_col):
         return None
 
     return mean, std, n
+
+def grouped_period_stats(
+    df,
+    group_col,
+    periods,
+    value_col,
+    weight_col,
+):
+    """Считает статистики групп по периодам.
+
+    Возвращает три словаря:
+    - средние значения;
+    - стандартные отклонения;
+    - размеры баз.
+    """
+    results = {}
+    stds_by_period = {}
+    ns_by_period = {}
+
+    groups = sorted(
+        df[group_col].dropna().unique().tolist(),
+        key=str,
+    )
+
+    for group in groups:
+        group_key = normalize_key(group)
+        group_df = df[df[group_col] == group]
+
+        results[group_key] = []
+        stds_by_period[group_key] = []
+        ns_by_period[group_key] = []
+
+        for period in periods:
+            period_df = group_df[group_df["_period"] == period]
+
+            values, weights = numeric_values_and_weights(
+                period_df,
+                value_col,
+                weight_col,
+            )
+
+            mean, std, n = weighted_group_stats(
+                values,
+                weights,
+            )
+
+            results[group_key].append(mean)
+            stds_by_period[group_key].append(std)
+            ns_by_period[group_key].append(n)
+
+    return results, stds_by_period, ns_by_period
 
 def weighted_corr(x, y, w):
     mask = x.notna() & y.notna()
@@ -100,9 +171,94 @@ def t_test_vs_overall(group_mean, group_std, group_n,
     direction = "up" if group_mean > overall_mean else "down" if group_mean < overall_mean else None
     return is_sig, direction, p
 
+def significant_direction(
+    group_stats,
+    reference_stats,
+    alpha=0.05,
+):
+    """Возвращает направление статистически значимого отличия.
+
+    Параметры group_stats и reference_stats:
+    (среднее, стандартное отклонение, размер базы).
+
+    Возвращает:
+    - "up" — группа значимо выше;
+    - "down" — группа значимо ниже;
+    - None — различие незначимо или недостаточно данных.
+    """
+    if group_stats is None or reference_stats is None:
+        return None
+
+    group_mean, group_std, group_n = group_stats
+    reference_mean, reference_std, reference_n = reference_stats
+
+    is_significant, direction, _ = t_test_vs_overall(
+        group_mean,
+        group_std,
+        group_n,
+        reference_mean,
+        reference_std,
+        reference_n,
+        alpha=alpha,
+    )
+
+    return direction if is_significant else None
+
+def significance_vs_others_by_period(
+    df,
+    group_col,
+    groups,
+    periods,
+    value_col,
+    weight_col,
+):
+    """Сравнивает каждую группу со всеми остальными внутри каждого периода.
+
+    Возвращает словарь:
+    {
+        group_key: ["up", None, "down", ...]
+    }
+    """
+    result = {
+        normalize_key(group): [None] * len(periods)
+        for group in groups
+    }
+
+    for period_index, period in enumerate(periods):
+        period_data = df[df["_period"] == period]
+
+        for group in groups:
+            group_key = normalize_key(group)
+
+            group_data = period_data[
+                period_data[group_col] == group
+            ]
+            others_data = period_data[
+                period_data[group_col] != group
+            ]
+
+            group_stats = weighted_group_stats_from_df(
+                group_data,
+                value_col,
+                weight_col,
+            )
+            others_stats = weighted_group_stats_from_df(
+                others_data,
+                value_col,
+                weight_col,
+            )
+
+            result[group_key][period_index] = (
+                significant_direction(
+                    group_stats,
+                    others_stats,
+                )
+            )
+
+    return result
+
 
 # ── Z-тест для долей ───────────────────────────────────────
-
 def z_test_proportion(p1, n1, p2, n2, alpha=0.05):
     if n1 == 0 or n2 == 0:
         return False, None, 1.0

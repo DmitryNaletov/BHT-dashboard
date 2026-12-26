@@ -4,13 +4,15 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+import html
 
 from ..analytics import (
     fmt_brand_value,
     format_period,
-    t_test_vs_overall,
-    weighted_group_stats,
-    weighted_group_stats_from_df,
+    numeric_values_and_weights,
+    significant_direction,
+    significance_vs_others_by_period,
+    grouped_period_stats,    
 )
 
 from ..config import (
@@ -35,7 +37,6 @@ def _theme_backgrounds():
     )
 
     return page_background, header_background
-
 
 def _brand_key(value):
     """Нормализует числовые значения брендов для поиска цвета."""
@@ -114,76 +115,26 @@ def _build_chart(
 
     # Расчёт среднего, стандартного отклонения и базы
     # каждого бренда для каждого периода.
-    results = {}
-    stds_by_period = {}
-    ns_by_period = {}
+    results, stds_by_period, ns_by_period = (
+        grouped_period_stats(
+            df_work,
+            brand_var,
+            all_periods,
+            kpi_var,
+            weight_var,
+        )
+    )
 
-    for brand in unique_brands:
-        brand_key = _brand_key(brand)
-        brand_df = df_work[df_work[brand_var] == brand]
-
-        results[brand_key] = []
-        stds_by_period[brand_key] = []
-        ns_by_period[brand_key] = []
-
-        for period in all_periods:
-            period_df = brand_df[brand_df["_period"] == period]
-
-            values = pd.to_numeric(
-                period_df[kpi_var],
-                errors="coerce",
-            ).to_numpy(dtype=float)
-            weights = pd.to_numeric(
-                period_df[weight_var],
-                errors="coerce",
-            ).fillna(1).to_numpy(dtype=float)
-
-            mean, std, n = weighted_group_stats(values, weights)
-
-            results[brand_key].append(mean)
-            stds_by_period[brand_key].append(std)
-            ns_by_period[brand_key].append(n)
-
-    # Значимость сравнения бренда со средним остальных брендов
-    # рассчитывается отдельно для каждого периода.
-    sig_vs_others = {
-        _brand_key(brand): [None] * len(all_periods)
-        for brand in unique_brands
-    }
-
-    for period_index, period in enumerate(all_periods):
-        period_data = df_work[df_work["_period"] == period]
-
-        for brand in unique_brands:
-            brand_key = _brand_key(brand)
-            brand_data = period_data[period_data[brand_var] == brand]
-            others_data = period_data[period_data[brand_var] != brand]
-
-            brand_stats = weighted_group_stats_from_df(
-                brand_data,
-                kpi_var,
-                weight_var,
-            )
-            others_stats = weighted_group_stats_from_df(
-                others_data,
-                kpi_var,
-                weight_var,
-            )
-            
-            if brand_stats is None or others_stats is None:
-                continue
-
-            is_significant, direction, _ = t_test_vs_overall(
-                brand_stats[0],
-                brand_stats[1],
-                brand_stats[2],
-                others_stats[0],
-                others_stats[1],
-                others_stats[2],
-            )
-
-            if is_significant:
-                sig_vs_others[brand_key][period_index] = direction
+    # Значимость бренда относительно остальных брендов
+    # внутри каждого периода.
+    sig_vs_others = significance_vs_others_by_period(
+        df_work,
+        brand_var,
+        unique_brands,
+        all_periods,
+        kpi_var,
+        weight_var,
+    )
 
     # Значимость динамики бренда между двумя последними периодами.
     # Она отвечает только за стрелку, не за цвет числа.
@@ -214,17 +165,17 @@ def _build_chart(
             sig_directions[brand_key] = None
             continue
 
-        is_significant, direction, _ = t_test_vs_overall(
-            current_mean,
-            current_std,
-            current_n,
-            previous_mean,
-            previous_std,
-            previous_n,
-        )
-
-        sig_directions[brand_key] = (
-            direction if is_significant else None
+        sig_directions[brand_key] = significant_direction(
+            (
+                current_mean,
+                current_std,
+                current_n,
+            ),
+            (
+                previous_mean,
+                previous_std,
+                previous_n,
+            ),
         )
 
     # Настройки высоты и места для подписей и легенды.
@@ -269,13 +220,11 @@ def _build_chart(
         brand_color = colors.get(brand_key, default_color)
 
         y_values = results[brand_key]
-        text_values = []
-        text_colors = []
+        text_values = []       
 
         for period_index, value in enumerate(y_values):
             if not np.isfinite(value):
-                text_values.append("")
-                text_colors.append(text_color)
+                text_values.append("")             
                 continue
 
             value_label = f"{value:.1f}"
@@ -284,11 +233,19 @@ def _build_chart(
             # в этом же периоде.
             cross_direction = sig_vs_others[brand_key][period_index]
             if cross_direction == "up":
-                label_color = positive_color
+                value_html = (
+                    f"<span style='color:{positive_color}'>"
+                    f"{value_label}</span>"
+                )
             elif cross_direction == "down":
-                label_color = negative_color
+                value_html = (
+                    f"<span style='color:{negative_color}'>"
+                    f"{value_label}</span>"
+                )
             else:
-                label_color = text_color
+                # Для незначимого числа цвет не задаём —
+                # его должен взять шаблон Plotly.
+                value_html = value_label
 
             # Стрелка окрашивается отдельно по динамике
             # между двумя последними периодами.
@@ -309,11 +266,7 @@ def _build_chart(
             else:
                 arrow = ""
 
-            text_values.append(
-                f"{arrow}"
-                f"<span style='color:{label_color}'>{value_label}</span>"
-            )
-            text_colors.append(label_color)
+            text_values.append(f"{arrow}{value_html}")
 
         fig.add_trace(
             go.Bar(
@@ -332,15 +285,13 @@ def _build_chart(
                 textposition="outside",
                 textangle=270 if vertical_text else 0,
                 textfont=dict(
-                    size=value_font,
-                    color=text_colors,
+                    size=value_font,                    
                     family=FONT_FAMILY,
                 ),
                 hoverlabel=dict(
                     font=dict(
                         family=FONT_FAMILY,
-                        size=tooltip_font,
-                        color=text_color,
+                        size=tooltip_font,                        
                     )
                 ),
             )
@@ -351,24 +302,21 @@ def _build_chart(
         barmode="group",
         font=dict(
             family=FONT_FAMILY,
-            size=base_font,
-            color=text_color,
+            size=base_font,            
         ),
         title=" ",
         xaxis=dict(
             tickangle=270 if vertical_text else 0,
             tickfont=dict(
                 size=axis_tick_font,
-                family=FONT_FAMILY,
-                color=text_color,
+                family=FONT_FAMILY,               
             ),
         ),
         yaxis=dict(
             title=dict(text=" "),
             tickfont=dict(
                 size=axis_tick_font,
-                family=FONT_FAMILY,
-                color=text_color,
+                family=FONT_FAMILY,                
             ),
         ),
         legend=dict(
@@ -379,8 +327,7 @@ def _build_chart(
             x=0.5,
             font=dict(
                 size=base_font,
-                family=FONT_FAMILY,
-                color=text_color,
+                family=FONT_FAMILY,                
             ),
         ),
         margin=dict(
@@ -397,7 +344,6 @@ def _build_chart(
 
     return fig
 
-
 def _build_table(
     df,
     cfg,
@@ -408,11 +354,20 @@ def _build_table(
     font_px,
     is_mobile=False,
 ):
+    # Настройки колонок и цветов значимости.
     kpi_var = cfg["kpi_var"]
     brand_var = cfg["brand_var"]
     weight_var = cfg["weight_var"]
     date_var = cfg["date_var"]
 
+    is_dark = st.get_option("theme.base") == "dark"
+    table_label_color = SETTINGS["colors"]["table_label_dark" if is_dark else "table_label_light" ]
+
+    positive_color = SETTINGS["colors"]["significance_positive"]
+    negative_color = SETTINGS["colors"]["significance_negative"]
+    table_font = get_font_size("metric", is_mobile)
+
+    # Подготовка данных и периодов.
     df_work = df[
         [kpi_var, brand_var, weight_var, date_var]
     ].copy()
@@ -436,93 +391,205 @@ def _build_table(
         df_work[brand_var].dropna().unique().tolist(),
         key=str,
     )
-    if not unique_brands:
-        st.info("Нет брендов для отображения таблицы.")
+    all_periods = sorted(
+        df_work["_period"].dropna().unique().tolist()
+    )
+
+    if not unique_brands or not all_periods:
+        st.info("Нет данных для отображения таблицы.")
         return
 
     brand_value_labels = (val_labels or {}).get(brand_var, {})
-    all_periods = sorted(df_work["_period"].dropna().unique().tolist())
     period_labels = [
         format_period(period, freq)
         for period in all_periods
     ]
 
-    rows = []
-
-    for brand in unique_brands:
-        brand_df = df_work[df_work[brand_var] == brand]
-        row = {
-            "Бренд": fmt_brand_value(brand, brand_value_labels)
-        }
-
-        for period, period_label in zip(all_periods, period_labels):
-            period_df = brand_df[brand_df["_period"] == period]
-
-            if period_df.empty:
-                row[period_label] = ""
-                continue
-
-            weights = pd.to_numeric(
-                period_df[weight_var],
-                errors="coerce",
-            ).fillna(1).to_numpy(dtype=float)
-            values = pd.to_numeric(
-                period_df[kpi_var],
-                errors="coerce",
-            ).to_numpy(dtype=float)
-
-            valid = np.isfinite(values) & np.isfinite(weights)
-            values = values[valid]
-            weights = weights[valid]
-
-            if len(values) and weights.sum() > 0:
-                row[period_label] = (
-                    f"{np.average(values, weights=weights):.2f}"
-                )
-            else:
-                row[period_label] = ""
-
-        rows.append(row)
-
-    table_df = pd.DataFrame(rows)
-
-    scale = SETTINGS["mobile_scale"] if is_mobile else 1.0
-    table_font = get_font_size("metric", is_mobile)
-    text_color = get_text_color()
-    page_background, header_background = _theme_backgrounds()
-
-    table_style = [
-        {
-            "selector": "th",
-            "props": [
-                ("background-color", header_background),
-                ("color", text_color),
-                ("font-family", FONT_FAMILY),
-                ("font-size", f"{table_font}px"),
-                ("font-weight", "bold"),
-                ("border", "1px solid #808080"),
-            ],
-        },
-        {
-            "selector": "td",
-            "props": [
-                ("background-color", page_background),
-                ("color", text_color),
-                ("font-family", FONT_FAMILY),
-                ("font-size", f"{table_font}px"),
-                ("border", "1px solid #808080"),
-            ],
-        },
-    ]
-
-    styled_table = table_df.style.set_table_styles(table_style)
-
-    st.dataframe(
-        styled_table,
-        use_container_width=True,
-        hide_index=True,
+    # Общие статистики и сравнение брендов внутри периодов.
+    results, stds_by_period, ns_by_period = grouped_period_stats(
+        df_work,
+        brand_var,
+        all_periods,
+        kpi_var,
+        weight_var,
     )
 
+    sig_vs_others = significance_vs_others_by_period(
+        df_work,
+        brand_var,
+        unique_brands,
+        all_periods,
+        kpi_var,
+        weight_var,
+    )
+
+    # Значимая динамика последнего периода относительно предыдущего.
+    sig_directions = {}
+
+    for brand in unique_brands:
+        brand_key = _brand_key(brand)
+
+        if len(all_periods) < 2:
+            sig_directions[brand_key] = None
+            continue
+
+        current_stats = (
+            results[brand_key][-1],
+            stds_by_period[brand_key][-1],
+            ns_by_period[brand_key][-1],
+        )
+        previous_stats = (
+            results[brand_key][-2],
+            stds_by_period[brand_key][-2],
+            ns_by_period[brand_key][-2],
+        )
+
+        if (
+            current_stats[2] < 2
+            or previous_stats[2] < 2
+            or not np.isfinite(current_stats[0])
+            or not np.isfinite(previous_stats[0])
+            or not np.isfinite(current_stats[1])
+            or not np.isfinite(previous_stats[1])
+        ):
+            sig_directions[brand_key] = None
+            continue
+
+        sig_directions[brand_key] = significant_direction(
+            current_stats,
+            previous_stats,
+        )
+
+    # Цвета таблицы берутся из текущей темы Streamlit.
+    #page_background, header_background = _theme_backgrounds()
+
+    # Собираем HTML-таблицу: число и стрелка находятся
+    # в одной ячейке, но окрашиваются независимо.
+    header_cells = "".join(
+        f"<th>{html.escape(period_label)}</th>"
+        for period_label in period_labels
+    )
+
+    body_rows = []
+
+    for brand in unique_brands:
+        brand_key = _brand_key(brand)
+        brand_name = fmt_brand_value(brand, brand_value_labels)
+
+        cells = [
+            "<td class='brand-cell'>"
+            f"{html.escape(str(brand_name))}"
+            "</td>"
+        ]
+
+        for period_index, period_label in enumerate(period_labels):
+            value = results[brand_key][period_index]
+
+            if not np.isfinite(value):
+                cells.append("<td></td>")
+                continue
+
+            # Цвет числа — отличие от среднего остальных брендов
+            # в этом же периоде.
+            cross_direction = sig_vs_others[brand_key][period_index]
+            value_text = f"{value:.1f}"
+            if cross_direction == "up":
+                value_html = (
+                    f"<span style='color:{positive_color}'>"
+                    f"{html.escape(value_text)}</span>"
+                )
+            elif cross_direction == "down":
+                value_html = (
+                    f"<span style='color:{negative_color}'>"
+                    f"{html.escape(value_text)}</span>"
+                )
+            else:
+                # Цвет незначимого числа наследуется от темы Streamlit;
+                # прозрачность делает его приглушённым.
+                value_html = (
+                    f"<span class='kpi-value-muted'>"
+                    f"{html.escape(value_text)}</span>"
+                )
+
+            # Стрелка динамики показывается только для последнего периода.
+            trend_direction = (
+                sig_directions.get(brand_key)
+                if period_index == len(period_labels) - 1
+                else None
+            )
+
+            if trend_direction == "up":
+                arrow = (
+                    f"<span style='color:{positive_color}'> ▲</span>"
+                )
+            elif trend_direction == "down":
+                arrow = (
+                    f"<span style='color:{negative_color}'> ▼</span>"
+                )
+            else:
+                arrow = ""
+
+            cells.append(
+                "<td>"
+                f"{value_html}"
+                f"{arrow}"
+                "</td>"
+            )
+
+        body_rows.append("<tr>" + "".join(cells) + "</tr>")
+
+    table_html = f"""
+    <div style="overflow-x:auto;">
+      <table class="st-dataframe"
+             style="
+                 border-collapse:collapse;
+                 width:100%;
+                 font-family:{FONT_FAMILY};
+                 font-size:{table_font}px;
+                 background:var(--background-color);
+             ">
+        <thead>
+          <tr>
+            <th style="text-align:left;">Бренд</th>
+            {''.join(
+                f'<th>{html.escape(period_label)}</th>'
+                for period_label in period_labels
+            )}
+          </tr>
+        </thead>
+        <tbody>
+          {''.join(body_rows)}
+        </tbody>
+      </table>
+    </div>
+    <style>
+     table.st-dataframe .kpi-value-muted {{
+      opacity: 0.55; 
+      }}
+      table.st-dataframe th,
+      table.st-dataframe td {{
+          border:1px solid var(--border-color, rgba(128, 128, 128, 0.3));
+          padding:8px;
+          text-align:center;
+          white-space:nowrap;
+          font-family:{FONT_FAMILY};
+          font-size:{table_font}px;          
+      }}
+      table.st-dataframe th {{
+          background:var(--secondary-background-color);
+          font-weight:normal;
+      }}
+      table.st-dataframe td {{
+          background:var(--background-color);
+      }}
+      table.st-dataframe td.brand-cell {{
+          text-align:left;
+          font-weight:bold;
+      }}
+    </style>
+    """
+
+    st.markdown(table_html, unsafe_allow_html=True)
 
 def render_kpi_dynamics(
     df,
